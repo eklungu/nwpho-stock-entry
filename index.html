@@ -611,7 +611,7 @@ function openRequest(id){
 }
 
 /* ---------- version check: the page and the server code must come from the same release ---------- */
-var PAGE_VERSION='1.7 (29 Nov 2026)';
+var PAGE_VERSION='1.8 (29 Nov 2026)';
 function showVersion(sv){
   var el=$('ver'); if(!el) return;
   if(sv===PAGE_VERSION){ el.textContent='© 2026 NWPHO. All rights reserved.'; el.title='Version '+PAGE_VERSION; el.className=''; return; }
@@ -989,6 +989,6 @@ function doSave(){
 window.addEventListener('beforeunload',function(e){ saveDraft(); if(S.dirty&&!draftable()){e.preventDefault();e.returnValue='';}});
 renderOut(); updateNet();
 </script>
-<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.7 (29 Nov 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
+<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.8 (29 Nov 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
 </body>
 </html>
