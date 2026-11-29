@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html>
+<head>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0f5257">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>NWPHO Pharmacy Stock Entry</title>
+<script src="config.js"></script>
+<script>
+/* Offline app version of the entry page. It is the same page as Entry.html in Apps Script, with this
+   bridge in place of google.script.run: each call is sent to the Apps Script web app (doPost in Code.gs). */
+window.OFFLINE_APP=true;
+(function(){
+  function call(fn,args){
+    var url=String(window.API_URL||'');
+    if(!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(url)) return Promise.reject(new Error('This app is not connected to the Google Sheet yet. Put the web app address (ending in /exec) in config.js.'));
+    return fetch(url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn:fn,args:args}),redirect:'follow',cache:'no-store'})
+      .catch(function(e){ throw new Error('NetworkError: '+(e&&e.message?e.message:e)); })
+      .then(function(r){
+        if(r.status===401||r.status===403||r.status===404) throw new Error('The Google Sheet refused the app (error '+r.status+'). Check the address in config.js and that the web app is deployed with access "Anyone".');
+        if(!r.ok) throw new Error('NetworkError: HTTP '+r.status);
+        return r.text();
+      })
+      .then(function(t){
+        var j; try{ j=JSON.parse(t); }catch(e){ throw new Error('The server sent an unexpected answer. Check the address in config.js, that the web app is deployed with access "Anyone", and that the latest Code.gs is deployed as a new version.'); }
+        if(!j.ok) throw new Error(j.error); return j.result;
+      });
+  }
+  function mk(s,f){ return new Proxy({},{get:function(_,k){
+    if(k==='withSuccessHandler') return function(h){return mk(h,f);};
+    if(k==='withFailureHandler') return function(h){return mk(s,h);};
+    return function(){ call(k,[].slice.call(arguments)).then(function(v){s&&s(v);},function(e){f&&f(e);}); };
+  }}); }
+  window.google={script:{run:mk(null,null)}};
+  if('serviceWorker' in navigator) window.addEventListener('load',function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
+  /* "Install app" button when the browser offers it (Chrome on Android, Edge, Chrome on computers) */
+  var prompt=null;
+  window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); prompt=e; var b=document.getElementById('btnInstall'); if(b) b.classList.remove('hidden'); });
+  window.addEventListener('DOMContentLoaded',function(){
+    var r=document.querySelector('header .right'); if(!r) return;
+    var b=document.createElement('button'); b.id='btnInstall'; b.className='hidden'; b.textContent='Install app';
+    b.style.cssText='padding:5px 11px;font-size:12.5px;background:#fff;color:#0f5257';
+    b.onclick=function(){ if(!prompt) return; prompt.prompt(); prompt.userChoice.then(function(){ prompt=null; b.classList.add('hidden'); }); };
+    r.insertBefore(b,r.firstChild); if(prompt) b.classList.remove('hidden');
+  });
+})();
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{
+    --ink:#14211f; --muted:#5d6b69; --line:#dfe6e4; --bg:#f4f7f6; --card:#fff;
+    --brand:#0f5257; --brand2:#127a7f;
+    --ok:#1f7a4d; --warn:#a65f00; --bad:#b3261e;
+    /* months-of-stock colours from the provincial commodity status sheet */
+    --cS:#a50000; --cU:#ff0000; --cL:#ffff00; --cA:#00b050; --cO:#4473c4; --stZ:#5d5c58; --stZbg:#eeeeec;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--ink);font-size:15px}
+  body.approver header{background:#5b2a86}
+  .apbanner{background:#f1e8fb;border:2px solid #5b2a86;color:#3b1660;border-radius:10px;padding:12px 14px;margin-bottom:14px;font-size:14px}
+  .apbanner b{font-size:15.5px}
+  .nwfoot{background:#0f5257;color:#d9ecea;display:flex;justify-content:space-between;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:14px max(18px,env(safe-area-inset-left,0px));font-size:13px;margin-top:24px}
+  .nwfoot b{color:#fff;font-size:14.5px;letter-spacing:.3px}
+  .nwfoot .bad{color:#ffd666;font-weight:600}
+  header{background:var(--brand);color:#fff;padding:14px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header h1{font-size:17px;margin:0;font-weight:600;letter-spacing:.2px}
+  header .sub{font-size:12.5px;opacity:.85}
+  header .right{margin-left:auto;display:flex;gap:10px;align-items:center;font-size:13px}
+  header a{color:#fff}
+  .wrap{max-width:960px;margin:0 auto;padding:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+  label.lbl{display:block;font-size:12.5px;color:var(--muted);margin-bottom:4px;font-weight:600}
+  input,select,textarea{font:inherit;color:inherit;border:1px solid #c9d3d1;border-radius:7px;padding:9px 10px;width:100%;background:#fff}
+  input:focus,select:focus,textarea:focus{outline:2px solid #9fd3d0;border-color:var(--brand2)}
+  button{font:inherit;border:0;border-radius:7px;padding:10px 16px;cursor:pointer;background:var(--brand);color:#fff;font-weight:600}
+  button.ghost{background:#fff;color:var(--brand);border:1px solid var(--brand)}
+  button:disabled{opacity:.55;cursor:default}
+  .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+  #login{max-width:380px;margin:60px auto}
+  #login h2{margin:0 0 6px;font-size:19px}
+  #login p{margin:0 0 14px;color:var(--muted);font-size:13.5px}
+  .err{color:var(--bad);font-size:13.5px;margin-top:8px;min-height:18px}
+  .tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;margin:4px 0 10px}
+  .tab{white-space:nowrap;background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500;padding:8px 12px;font-size:13.5px}
+  .tab.on{background:#e3f1f0;border-color:var(--brand2);color:var(--brand)}
+  .tab .cnt{font-size:11.5px;color:var(--muted);margin-left:5px}
+  .tab .cnt.done{color:var(--ok)}
+  .sec-title{font-size:16px;font-weight:650;margin:0 0 4px}
+  .hint{font-size:12px;color:var(--muted)}
+  .status{font-size:13px;color:var(--muted);margin-top:8px}
+  .status b{color:var(--ink)}
+  /* product card */
+  .prod{border:1px solid var(--line);border-radius:9px;padding:12px;margin-top:10px}
+  .prod.flag{border-color:#f0c38a;background:#fffaf2}
+  .prod.off{background:#f6f8f7}
+  .prod.off .pg,.prod.off .prev{display:none}
+  .ph{display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;margin-bottom:8px}
+  .ph .pt{flex:1;min-width:200px}
+  .pn{font-weight:650;font-size:14.5px;overflow-wrap:anywhere}
+  .pm{font-size:12px;color:var(--muted);margin-top:1px}
+  .nm{display:inline-flex;gap:6px;align-items:center;font-size:12.5px;color:var(--muted);cursor:pointer;white-space:nowrap;padding-top:2px}
+  .nm input{width:auto;margin:0}
+  .pg{display:grid;gap:10px;grid-template-columns:repeat(5,minmax(0,1fr))}
+  .pg label{display:block;font-size:11.5px;color:var(--muted);font-weight:600;margin-bottom:3px;line-height:1.25;min-height:29px}
+  .pg input[type=number]{text-align:right}
+  .pg input.bad{border-color:var(--warn);background:#fff7ec}
+  .mos{display:flex;flex-direction:column;gap:3px;justify-content:center;min-height:40px;padding:4px 2px}
+  .mos .n{font-size:17px;font-weight:650;font-variant-numeric:tabular-nums}
+  .badge{display:inline-block;font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;white-space:nowrap;width:max-content}
+  .badge.S{background:var(--cS);color:#fff} .badge.U{background:var(--cU);color:#fff} .badge.L{background:var(--cL);color:#3d3a00}
+  .badge.A{background:var(--cA);color:#fff} .badge.O{background:var(--cO);color:#fff}
+  .badge.Z{background:var(--stZbg);color:var(--stZ)} .badge.X{background:#eee;color:var(--muted)}
+  .prev{font-size:12px;color:var(--muted);margin-top:8px}
+  .pw{font-size:12px;color:var(--warn);margin-top:6px;font-weight:600}
+  .pw:empty{display:none}
+  .was{display:block;font-size:11.5px;color:var(--warn);font-weight:600;margin-top:4px}
+  .was:empty{display:none}
+  .savebar{position:sticky;bottom:0;background:#ffffffee;backdrop-filter:blur(4px);border-top:1px solid var(--line);padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .savebar .msg{font-size:13.5px;flex:1;min-width:180px}
+  .msg.ok{color:var(--ok)} .msg.bad{color:var(--bad)}
+  #warnbox{display:none;border:1px solid #f0c38a;background:#fff8ee;border-radius:10px;padding:12px 14px;margin-bottom:14px}
+  #warnbox h3{margin:0 0 6px;font-size:14.5px;color:var(--warn)}
+  #warnbox ul{margin:0 0 10px 18px;padding:0;font-size:13.5px;max-height:260px;overflow:auto}
+  .legend{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:8px;align-items:center}
+  .hidden{display:none!important}
+  .spinner{display:inline-block;width:14px;height:14px;border:2px solid #fff;border-right-color:transparent;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .reqform{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+  .okmsg{background:#eaf6ef;border:1px solid #b7dfc6;color:var(--ok);border-radius:8px;padding:10px;margin-top:10px;font-size:14px}
+  .rq{border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-top:10px;font-size:14px}
+  .rq.pend{border-color:#f0c38a;background:#fff8ee}
+  .rq .meta{color:var(--muted);font-size:12.5px;margin-top:2px}
+  .rq .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+  .rq .acts input{max-width:220px}
+  .pill{display:inline-block;font-size:12px;font-weight:600;border-radius:999px;padding:1px 8px;margin-left:6px}
+  .pill.Pending{background:#ffe7c2;color:#7a4300} .pill.Corrected{background:#d9f1e3;color:#15603b} .pill.Rejected{background:#f6dcdc;color:#8a1c16}
+  .lockbox{border:1px solid var(--line,#dfe6e4);background:#f2f7f6;border-radius:9px;padding:12px;margin-bottom:14px}
+  .lockhead{font-weight:700;font-size:14.5px;margin-bottom:4px}
+  #sectionCard.locked input,#sectionCard.locked .nm{opacity:.75}
+  .amendbox{border:1px solid #f0c38a;background:#fff8ee;border-radius:9px;padding:12px;margin-bottom:14px}
+  .amendbox label{font-weight:600;font-size:13.5px;display:block;margin-bottom:6px;color:var(--warn)}
+  .hist{font-size:12.5px;margin:0;padding-left:18px;color:var(--ink)}
+  .hist li{margin-bottom:4px}
+  .modal-bg{position:fixed;inset:0;background:rgba(15,30,29,.45);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+  .modal-bg.show{display:flex}
+  .modal{background:#fff;border-radius:12px;max-width:420px;width:100%;box-shadow:0 18px 50px rgba(0,0,0,.25);overflow:hidden;animation:pop .14s ease-out}
+  @keyframes pop{from{transform:translateY(8px);opacity:0}to{transform:none;opacity:1}}
+  .modal .mh{display:flex;gap:12px;align-items:flex-start;padding:18px 18px 6px}
+  .modal .ic{flex:none;width:36px;height:36px;border-radius:50%;background:#fff1dc;color:var(--warn);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px}
+  .modal h3{margin:4px 0 6px;font-size:16.5px}
+  .modal p{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
+  .modal .mf{display:flex;gap:10px;justify-content:flex-end;padding:16px 18px 18px;flex-wrap:wrap}
+  .modal .mf button{min-width:130px}
+  button.danger{background:#fff;color:var(--bad);border:1px solid #e3b3af}
+  button.danger:hover{background:#fdf1f0}
+  .pwrap{position:relative}
+  .pwrap input{padding-right:70px}
+  .showbtn{position:absolute;right:5px;top:50%;transform:translateY(-50%);background:none;color:var(--brand);border:0;padding:6px 10px;font-size:13px;font-weight:600}
+  .tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  /* offline */
+  .netpill{font-size:12px;font-weight:600;border-radius:999px;padding:2px 9px;background:#ffffff22;white-space:nowrap}
+  .netpill.off{background:#ffd666;color:#3d2c00}
+  .offbar{background:#fff4c2;border:1px solid #e6cf6a;color:#4a3a00;border-radius:10px;padding:11px 14px;margin-bottom:14px;font-size:14px;line-height:1.45}
+  .offbar b{font-size:14.5px}
+  .pill.Q{background:#e3f1f0;color:#0f5257} .pill.F{background:#f6dcdc;color:#8a1c16} .pill.D{background:#eee;color:#4a4a4a}
+  .qbox{border:1px solid #9fd3d0;background:#eef8f7;border-radius:9px;padding:12px;margin-bottom:14px}
+  #recStatus a{color:var(--brand)}
+  .tools button{padding:6px 11px;font-size:13px}
+  @media (max-width:720px){
+    .pg{grid-template-columns:1fr 1fr}
+    .pg .cmos{grid-column:span 2;order:3}
+    .pg .cq{order:4} .pg .cd{order:5}
+  }
+  @media (max-width:520px){
+    .wrap{padding:10px}
+    .savebar{padding:10px;gap:8px}
+    .savebar .msg{flex-basis:100%;order:-1;min-width:0}
+    .savebar button{flex:1;padding:10px 6px}
+    .savebar #btnSave{flex:1.6}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Pharmacy Stock Tracker</h1>
+    <div class="sub">North Western Provincial Health Office · Monthly stock report · offline app</div>
+  </div>
+  <div class="right">
+    <span id="net" class="netpill" role="status"></span>
+    <span id="who"></span>
+    <a href="#" id="logout" class="hidden">Log out</a>
+  </div>
+</header>
+
+<!-- LOGIN -->
+<div id="login" class="card">
+  <h2>Enter passcode</h2>
+  <p>Use the passcode given to your district by the Provincial Health Office.</p>
+  <div class="pwrap">
+    <input id="code" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Passcode">
+    <button type="button" id="btnShow" class="showbtn" aria-label="Show passcode">Show</button>
+  </div>
+  <div class="hint" style="margin-top:6px">Passcodes are case-sensitive: capital and small letters must match.</div>
+  <div class="hint" id="loginInfo" style="color:var(--ok);margin-top:8px"></div>
+  <div class="hint" id="loginOut" style="color:var(--brand);margin-top:6px"></div>
+  <div class="err" id="loginErr"></div>
+  <button id="btnLogin" style="width:100%;margin-top:6px">Continue</button>
+</div>
+
+<!-- MAIN -->
+<div id="main" class="hidden">
+  <div class="wrap">
+    <div class="apbanner hidden" id="apBanner"><b>&#128273; Approver mode</b> · <span id="apWhere"></span><br>You are logged in with the approver code. You can only review correction requests: open a request to correct the report, or reject it with a reason. To enter a monthly report, log out and use the data entry code.</div>
+    <div class="offbar hidden" id="offBar"><b>No network: you are working offline.</b> Keep entering figures. They are saved on this device as you type. When you press Submit, the report is kept on this device and sent automatically when the network comes back. You can close the app: open it again when there is network, log in, and waiting reports are sent.</div>
+    <div class="card hidden" id="outCard">
+      <b id="outTitle">Saved on this device</b>
+      <div id="outList"></div>
+      <div class="tools"><button class="ghost" id="btnSendNow">Send now</button></div>
+      <div class="hint" id="outMsg" style="margin-top:8px"></div>
+    </div>
+    <div class="card" id="selCard">
+      <div class="grid">
+        <div><label class="lbl">Reporting month</label><select id="period"></select></div>
+        <div id="distWrap"><label class="lbl">District</label><select id="district"></select></div>
+        <div style="grid-column:span 2;min-width:0" id="facWrap"><label class="lbl">Health facility</label><select id="facility"></select></div>
+      </div>
+      <div class="status" id="recStatus"></div>
+      <div class="hint" id="offHint" style="margin-top:6px"></div>
+    </div>
+
+    <div class="card hidden" id="reqCard">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b id="reqTitle">Correction requests from facilities</b>
+        <label class="hint" style="margin-left:auto;display:flex;gap:6px;align-items:center"><input type="checkbox" id="reqShowAll"> Show decided requests</label></div>
+      <div id="reqByWrap" style="margin-top:8px;max-width:340px"><label class="lbl" for="reqBy">Your name (approving officer)</label><input id="reqBy" autocomplete="name"></div>
+      <div id="reqList"></div>
+      <div class="hint" id="reqMsg" style="margin-top:8px"></div>
+    </div>
+
+    <div id="formArea" class="hidden">
+      <div class="card">
+        <div class="hint">Count the stock at the end of the reporting month. Enter quantities in the pack size shown under each product (for example bottles of 30). Months of stock is worked out for you: stock on hand ÷ average monthly consumption.</div>
+        <div class="legend" id="legend"></div>
+        <div class="tools">
+          <button class="ghost" id="btnCopyAmc" title="Fill blank AMC boxes with last month's AMC">Copy last month's AMC into blank boxes</button>
+        </div>
+      </div>
+
+      <div class="lockbox hidden" id="lockbox">
+        <div class="lockhead">&#128274; This report has been submitted and is locked</div>
+        <div class="hint">A facility can submit only one report for each month. If the facility made a mistake, send a correction request. The district pharmacist checks it with the approver code and corrects the report or rejects the request. Every correction is recorded with who asked for it, who approved it, the reason and the old and new figures, and shown on the dashboard.</div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
+          <button id="btnReqOpen">Request a correction</button>
+        </div>
+        <div id="reqForm" class="reqform hidden">
+          <div class="grid">
+            <div><label class="lbl" for="rqName">Your name and post</label><input id="rqName" placeholder="For example: J. Banda, pharmacy in-charge" autocomplete="name"></div>
+            <div><label class="lbl" for="rqPhone">Phone number</label><input id="rqPhone" inputmode="tel" autocomplete="tel"></div>
+          </div>
+          <label class="lbl" for="rqWhat" style="margin-top:10px">What is wrong, and what is the right figure?</label>
+          <textarea id="rqWhat" rows="3" placeholder="For example: TLD 30s stock on hand was sent as 12, it should be 120"></textarea>
+          <label class="lbl" for="rqReason" style="margin-top:10px">Why did it happen?</label>
+          <textarea id="rqReason" rows="2" placeholder="For example: typing mistake; recount at month end"></textarea>
+          <div class="err" id="rqErr"></div>
+          <div class="okmsg hidden" id="rqOk"></div>
+          <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">
+            <button id="btnReqSend">Send request to the district</button>
+            <button class="ghost" id="btnReqBack">Close</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="qbox hidden" id="qbox">
+        <div class="lockhead">&#128241; Saved on this device, waiting to send</div>
+        <div class="hint" id="qText"></div>
+        <div class="tools"><button class="ghost" id="btnQEdit">Change it before it is sent</button></div>
+      </div>
+
+      <div class="amendbox hidden" id="amendbox">
+        <label>Correction approved by the district <span id="amReqId" class="hint"></span></label>
+        <div class="grid" style="margin-bottom:8px">
+          <div><label class="lbl" for="corrReq">Requested by (facility staff name and post)</label><input id="corrReq" placeholder="For example: J. Banda, pharmacy in-charge"></div>
+          <div><label class="lbl" for="corrApp">Approved by (district officer name)</label><input id="corrApp" placeholder="For example: M. Phiri, District Pharmacist"></div>
+        </div>
+        <label class="lbl" for="amendReason">Reason for the correction</label>
+        <textarea id="amendReason" rows="2" placeholder="For example: recount found 2 more bottles of TLD 90"></textarea>
+        <div class="hint" style="margin-top:6px">Now change the wrong figures. Changed figures are marked with their earlier value. <button class="ghost" id="btnCancelCorr" style="margin-left:6px">Cancel correction</button></div>
+      </div>
+
+      <div id="warnbox">
+        <h3>Please check these figures</h3>
+        <ul id="warnlist"></ul>
+        <button id="btnSaveAnyway">The figures are correct, submit</button>
+        <button class="ghost" id="btnFix">Go back and fix</button>
+      </div>
+
+      <div class="tabs" id="tabs"></div>
+      <div class="card" id="sectionCard"></div>
+
+      <div class="card">
+        <div class="grid">
+          <div><label class="lbl">Reported by (name)</label><input id="reportedBy" autocomplete="name"></div>
+          <div><label class="lbl">Phone number</label><input id="phone" inputmode="tel" autocomplete="tel"></div>
+        </div>
+      </div>
+
+      <div class="card hidden" id="histCard">
+        <label class="lbl">Changes made to this month's report</label>
+        <ul class="hist" id="hist"></ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="savebar hidden" id="savebar">
+    <div class="msg" id="saveMsg"></div>
+    <button class="ghost" id="btnPrev">&larr; Previous</button>
+    <button class="ghost" id="btnNext">Next &rarr;</button>
+    <button id="btnSave">Submit</button>
+  </div>
+</div>
+
+<div class="modal-bg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+  <div class="modal">
+    <div class="mh"><div class="ic">!</div><div><h3 id="dlgTitle"></h3><p id="dlgText"></p></div></div>
+    <div class="mf"><button class="danger" id="dlgNo"></button><button id="dlgYes"></button></div>
+  </div>
+</div>
+
+<script>
+var S = { code:'', cfg:null, sec:0, values:{}, orig:{}, rec:null, dirty:false, cats:[] };
+var MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+var STATUS={S:'Stocked out',U:'Under stock',L:'Low stock',A:'Adequate',O:'Overstock',Z:'Stock, no consumption'};
+var FIELDS=['soh','amc','qexp','exp'];
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function plabel(p){var a=p.split('-');return MONTHS[Number(a[1])-1]+' '+a[0];}
+function store(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+function recall(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}
+function run(fn){var args=[].slice.call(arguments,1), ms=fn==='saveReport'?90000:30000;return new Promise(function(ok,bad){
+  var done=false, t=setTimeout(function(){ if(!done){ done=true; bad('NetworkTimeout: no answer from the server.'); } },ms);
+  try{ google.script.run.withSuccessHandler(function(v){ if(done)return; done=true; clearTimeout(t); ok(v); })
+    .withFailureHandler(function(e){ if(done)return; done=true; clearTimeout(t); bad(e&&e.message?e.message:String(e)); })[fn].apply(null,args); }
+  catch(e){ done=true; clearTimeout(t); bad('NetworkError: '+(e&&e.message?e.message:e)); }
+});}
+/* ---------- working offline ----------
+   The page can't be opened without network (Google serves it), but once it is open it keeps working:
+   - the login answer (facility and product lists) is kept on the device, so the passcode works offline
+     (only a scrambled copy of the passcode is kept, never the passcode itself);
+   - each new report is saved on the device as a draft while you type;
+   - Submit with no network puts the report in a send queue on the device ("outbox"), which is sent
+     automatically when the network is back and someone is logged in. The server still refuses a second
+     report for the same facility and month. */
+var MEM={};
+function lsGet(k){ try{ var v=localStorage.getItem(k); return v?JSON.parse(v):null; }catch(e){ return MEM[k]||null; } }
+function lsSet(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); return true; }catch(e){
+  try{ Object.keys(localStorage).forEach(function(x){ if(x.indexOf('ph_off_data|')===0) localStorage.removeItem(x); }); localStorage.setItem(k,JSON.stringify(v)); return true; }catch(e2){ MEM[k]=v; return false; } } }
+function lsDel(k){ try{ localStorage.removeItem(k); }catch(e){} delete MEM[k]; }
+function lsKeys(pre){ var out=[]; try{ for(var i=0;i<localStorage.length;i++){ var k=localStorage.key(i); if(k.indexOf(pre)===0) out.push(k); } }catch(e){} Object.keys(MEM).forEach(function(k){ if(k.indexOf(pre)===0&&out.indexOf(k)<0) out.push(k); }); return out; }
+function isOnline(){ return navigator.onLine!==false; }
+/* only transport failures count as "no network"; server messages (which can contain any name) never do */
+function isNetErr(e){ return !isOnline() || /^\s*(NetworkError|NetworkTimeout)|Connection failure due to HTTP|\bHTTP 0\b|Failed to fetch|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED/i.test(String(e)); }
+function nice(e){ return isNetErr(e) ? 'No network. Check the connection and try again.' : String(e); }
+function clone(x){ return JSON.parse(JSON.stringify(x)); }
+function pad2(n){ return ('0'+n).slice(-2); }
+function when(ms){ var d=new Date(ms); return d.getDate()+' '+MONTHS[d.getMonth()].slice(0,3)+' '+d.getFullYear()+' '+pad2(d.getHours())+':'+pad2(d.getMinutes()); }
+function prevPer(p){ var a=p.split('-'), y=+a[0], m=+a[1]-1; if(m<1){m=12;y--;} return y+'-'+pad2(m); }
+function hashCode(c){
+  var s='nwpho-pharmacy|'+c;
+  try{ if(window.crypto&&crypto.subtle&&window.TextEncoder) return crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)).then(function(b){
+    return Array.prototype.map.call(new Uint8Array(b),function(x){return ('0'+x.toString(16)).slice(-2);}).join(''); }).catch(function(){ return fnv(s); }); }catch(e){}
+  return Promise.resolve(fnv(s));
+}
+function fnv(s){ var h1=0x811c9dc5, h2=0x01000193; for(var i=0;i<s.length;i++){ h1=Math.imul(h1^s.charCodeAt(i),16777619)>>>0; h2=Math.imul(h2+s.charCodeAt(i),2246822519)>>>0; } return 'f'+h1.toString(16)+h2.toString(16); }
+/* the login answer, kept per passcode (approver codes are never kept: approvals need the network) */
+function keepLogin(c,cfg){ if(cfg.approver) return; hashCode(c).then(function(h){ var all=lsGet('ph_off_logins')||{}; all[h]={cfg:cfg,at:Date.now()};
+  var ks=Object.keys(all).sort(function(a,b){return all[b].at-all[a].at;}); ks.slice(4).forEach(function(k){delete all[k];}); lsSet('ph_off_logins',all); }); }
+function freshPeriods(old){ var d=new Date(), out=[]; for(var i=0;i<old.length;i++){ var y=d.getFullYear(), m=d.getMonth()+1-i; while(m<1){m+=12;y--;} out.push(y+'-'+pad2(m)); } return out; }
+/* reports this device has seen, so a facility can be opened offline */
+function scopeKey(){ return 'ph_off_data|'+(S.cfg.level==='province'?'ALL':S.cfg.district); }
+function packLine(l){ return [l.m===false?0:1,l.soh,l.amc,l.qexp,l.exp]; }
+function unpackLines(o){ var out={}; Object.keys(o||{}).forEach(function(k){ var a=o[k]; out[k]={m:a[0]!==0,soh:a[1],amc:a[2],qexp:a[3],exp:a[4]}; }); return out; }
+function packLines(o){ var out={}; Object.keys(o||{}).forEach(function(k){ out[k]=packLine(o[k]); }); return out; }
+function keepRec(fid,p,rec){ if(!S.cfg) return; var c=lsGet(scopeKey())||{data:{},subs:{},seen:{}}; c.seen=c.seen||{};
+  c.data[fid]=c.data[fid]||{}; c.data[fid][p]=packLines(rec.values); if(rec.prevPeriod) c.data[fid][rec.prevPeriod]=packLines(rec.prev);
+  c.subs[fid]=c.subs[fid]||{}; if(rec.sub) c.subs[fid][p]=rec.sub; else delete c.subs[fid][p];
+  c.seen[fid+'|'+p]=Date.now(); lsSet(scopeKey(),c); }
+function recFromDevice(fid,p){
+  var c=lsGet(scopeKey())||{data:{},subs:{},seen:{}}, d=c.data[fid]||{}, seen=(c.seen||{})[fid+'|'+p], inPack=c.at&&(c.periods||[]).indexOf(p)>=0;
+  var at=Math.max(seen||0, inPack?c.at:0);
+  return { values:unpackLines(d[p]), prev:unpackLines(d[prevPer(p)]), prevPeriod:prevPer(p), sub:(c.subs[fid]||{})[p]||null, amendments:[], offline:true, at:at||0 };
+}
+function refreshPack(){
+  if(!S.cfg||S.cfg.approver||S.cfg.level==='province'||!isOnline()) { offHint(); return; }
+  var code=S.code, key=scopeKey();
+  run('offlinePack',code).then(function(pk){
+    if(!pk||S.code!==code) return;
+    var old=lsGet(key)||{}; pk.seen={}; Object.keys(old.seen||{}).forEach(function(k){ if(old.seen[k]>pk.at) pk.seen[k]=old.seen[k]; });
+    lsSet(key,pk); offHint();
+  }).catch(function(){ offHint(); });
+}
+function offHint(){
+  if(!S.cfg||S.cfg.approver){ $('offHint').textContent=''; return; }
+  var c=lsGet(scopeKey());
+  $('offHint').textContent = S.cfg.level==='province'
+    ? 'Ready for offline use: the facility and product lists are saved on this device. Reports you open are kept too.'
+    : (c&&c.at ? 'Ready for offline use: lists and this district\'s reports saved on this device '+when(c.at)+'.' : 'Saving this district\'s reports on this device for offline use…');
+}
+/* drafts: one per facility and month, only for reports not yet submitted */
+function draftKey(fid,p){ return 'ph_draft|'+fid+'|'+p; }
+function draftable(){ return !!(S.rec&&!S.rec.sub&&!S.queued&&S.recKey); }
+function saveDraftSoon(){ clearTimeout(S.dt); S.dt=setTimeout(saveDraft,300); }
+function saveDraft(){
+  clearTimeout(S.dt); if(!draftable()||!S.dirty) return;
+  var k=S.recKey, f=facOf(k.fid);
+  lsSet(draftKey(k.fid,k.p),{fid:k.fid,p:k.p,facility:f?f.name:k.fid,district:f?f.district:'',values:S.values,by:$('reportedBy').value,phone:$('phone').value,at:Date.now()});
+  S.draftAt=Date.now(); renderOut();
+}
+function dropDraft(fid,p){ lsDel(draftKey(fid,p)); }
+function facOf(id){ return (S.cfg&&S.cfg.facilities||[]).filter(function(f){return String(f.id)===String(id);})[0]; }
+/* the send queue */
+function outbox(){ return lsGet('ph_outbox')||[]; }
+function setOutbox(l){ lsSet('ph_outbox',l); }
+function outItem(fid,p){ return outbox().filter(function(q){return String(q.fid)===String(fid)&&q.period===p;})[0]; }
+function canSend(q){ return S.cfg&&!S.cfg.approver&&(S.cfg.level==='province'||q.district===S.cfg.district); }
+function queueReport(payload){
+  var f=facOf(payload.facilityId), l=outbox().filter(function(q){return !(String(q.fid)===String(payload.facilityId)&&q.period===payload.period);});
+  var item={id:'Q'+Date.now(),fid:payload.facilityId,period:payload.period,facility:f?f.name:payload.facilityId,district:f?f.district:'',payload:payload,at:Date.now(),state:'waiting',error:''};
+  l.push(item); setOutbox(l); dropDraft(payload.facilityId,payload.period); $('outMsg').textContent='';
+  S.dirty=false; applyRecord(S.rec);
+  msg('Saved on this device. It will be sent automatically when there is network.','ok');
+  renderOut(); setTimeout(flushOutbox,1500);
+}
+function sameLines(a,b){ return Object.keys(a||{}).every(function(id){ var x=a[id], y=(b||{})[id]; if(!y) return x.m!==false&&FIELDS.every(function(f){return String(x[f]==null?'':x[f])==='';});
+  if((x.m===false)!==(y.m===false)) return false; if(x.m===false) return true;
+  return FIELDS.every(function(f){ var u=String(x[f]==null?'':x[f]), v=String(y[f]==null?'':y[f]); return u===v||(u!==''&&v!==''&&Number(u)===Number(v)); }); }); }
+function markOut(id,ch){ var l=outbox(); l.forEach(function(q){ if(q.id===id) Object.keys(ch).forEach(function(k){q[k]=ch[k];}); }); setOutbox(l); }
+function removeOut(id){ setOutbox(outbox().filter(function(q){return q.id!==id;})); }
+function flushOutbox(){
+  if(S.flushing||!S.code||!S.cfg||!isOnline()) return;
+  var q=outbox().filter(function(x){return x.state!=='failed'&&canSend(x);})[0]; if(!q) return;
+  var code=S.code; S.flushing=q.id; renderOut();
+  function next(t){ S.flushing=''; if(t) $('outMsg').innerHTML=t; renderOut(); if(S.code===code) setTimeout(flushOutbox,400); }
+  function sent(rec,how){
+    removeOut(q.id); keepRec(q.fid,q.period,rec);
+    if(isOpen(q)){ applyRecord(rec); msg('Sent: '+q.facility+', '+plabel(q.period)+(how||'')+'. The report is submitted and locked.','ok'); }
+    next('<span style="color:var(--ok)">Sent: <b>'+esc(q.facility)+'</b>, '+esc(plabel(q.period))+esc(how||'')+'.</span>');
+  }
+  run('saveReport',code,q.payload).then(function(rec){ sent(rec,''); }).catch(function(e){
+    if(isNetErr(e)){ markOut(q.id,{tries:(q.tries||0)+1}); S.flushing=''; renderOut(); return; }
+    if(/already submitted/i.test(String(e))){
+      /* maybe it did arrive earlier and only the answer was lost: compare with what the server has */
+      return run('getReport',code,q.period,q.fid).then(function(rec){
+        if(sameLines(q.payload.lines,rec.values)) return sent(rec,' (it had already arrived)');
+        markOut(q.id,{state:'failed',error:String(e)}); keepRec(q.fid,q.period,rec);
+        if(isOpen(q)){ applyRecord(rec); msg('Not sent: '+String(e),'bad'); }
+        next('');
+      }).catch(function(e2){ if(isNetErr(e2)){S.flushing='';renderOut();return;} markOut(q.id,{state:'failed',error:String(e)}); next(''); });
+    }
+    markOut(q.id,{state:'failed',error:String(e)}); if(isOpen(q)){ S.queued=outItem(q.fid,q.period); updateAmendBox(); msg('Not sent: '+String(e),'bad'); } next('');
+  });
+}
+function isOpen(q){ return !!(S.rec&&S.recKey&&String(S.recKey.fid)===String(q.fid)&&S.recKey.p===q.period); }
+function renderOut(){
+  var all=outbox(), mine=S.cfg?all.filter(canSend):[], other=all.length-mine.length;
+  var drafts=S.cfg&&!S.cfg.approver?lsKeys('ph_draft|').map(lsGet).filter(function(d){ return d&&facOf(d.fid)&&(S.cfg.periods||[]).indexOf(d.p)>=0; }):[];
+  var cur=S.recKey; drafts=drafts.filter(function(d){ return !(cur&&String(cur.fid)===String(d.fid)&&cur.p===d.p); });
+  var n=mine.length+drafts.length;
+  $('loginOut').textContent = all.length ? all.length+' report'+(all.length>1?'s are':' is')+' saved on this device, waiting to send. Log in to send '+(all.length>1?'them':'it')+'.' : '';
+  if(!S.cfg){ return; }
+  $('outCard').classList.toggle('hidden',!n&&!other&&!$('outMsg').textContent);
+  var w=mine.filter(function(q){return q.state!=='failed';}).length;
+  $('outTitle').textContent = 'Saved on this device: '+(w?w+' waiting to send':'')+(w&&mine.length>w?', ':'')+(mine.length>w?(mine.length-w)+' not sent':'')+((w||mine.length>w)&&drafts.length?', ':'')+(drafts.length?drafts.length+' draft'+(drafts.length>1?'s':'')+' not yet submitted':'')+(!n?'everything has been sent':'');
+  $('btnSendNow').classList.toggle('hidden',!w);
+  $('btnSendNow').disabled=!!S.flushing||!isOnline(); $('btnSendNow').textContent=S.flushing?'Sending…':(isOnline()?'Send now':'Waiting for network');
+  $('outList').innerHTML = mine.map(function(q){
+    var st=S.flushing===q.id?['Q','Sending…']:(q.state==='failed'?['F','Not sent']:['Q','Waiting to send']);
+    return '<div class="rq"><b>'+esc(q.facility)+'</b> · '+esc(plabel(q.period))+'<span class="pill '+st[0]+'">'+st[1]+'</span>'+
+      '<div class="meta">Submitted on this device '+esc(when(q.at))+' by '+esc(q.payload.reportedBy)+'</div>'+
+      (q.state==='failed'?'<div class="meta" style="color:var(--bad)">'+esc(q.error)+'</div>'+figList(q.payload.lines):'')+
+      '<div class="acts"><button class="ghost" data-oq="'+esc(q.id)+'">Open</button>'+(q.state==='failed'?'<button class="danger" data-rmq="'+esc(q.id)+'">Remove from this device</button>':'')+'</div></div>';
+  }).join('') + drafts.map(function(d){
+    return '<div class="rq"><b>'+esc(d.facility)+'</b> · '+esc(plabel(d.p))+'<span class="pill D">Draft</span><div class="meta">Last typed '+esc(when(d.at))+'. Not submitted yet.</div>'+
+      '<div class="acts"><button class="ghost" data-od="'+esc(d.fid)+'|'+esc(d.p)+'">Open and continue</button></div></div>';
+  }).join('') + (other?'<div class="hint" style="margin-top:8px">'+other+' more saved for another district. Log in with that district\'s passcode to send '+(other>1?'them':'it')+'.</div>':'');
+  $('outList').querySelectorAll('[data-oq]').forEach(function(b){ b.onclick=function(){ var q=outbox().filter(function(x){return x.id===b.getAttribute('data-oq');})[0]; if(q) openOn(q.fid,q.period); }; });
+  $('outList').querySelectorAll('[data-od]').forEach(function(b){ b.onclick=function(){ var a=b.getAttribute('data-od').split('|'); openOn(a[0],a[1]); }; });
+  $('outList').querySelectorAll('[data-rmq]').forEach(function(b){ b.onclick=function(){
+    var q=outbox().filter(function(x){return x.id===b.getAttribute('data-rmq');})[0]; if(!q) return;
+    ask('Remove this report from the device?','The figures for <b>'+esc(q.facility)+'</b>, '+esc(plabel(q.period))+' were not sent and will be deleted from this device. If the facility already submitted, send a correction request instead.','Keep it','Remove').then(function(go){
+      if(!go) return; removeOut(q.id); if(S.recKey&&String(S.recKey.fid)===String(q.fid)&&S.recKey.p===q.period) applyRecord(S.rec); renderOut(); }); }; });
+}
+function figList(lines){
+  var li=S.cfg.products.filter(function(p){return lines[p.id];}).map(function(p){ var v=lines[p.id];
+    return '<li>'+esc(p.name)+': '+(v.m===false?'not stocked here':'stock '+esc(fmtN(v.soh))+', AMC '+esc(fmtN(v.amc))+(v.qexp!==''&&v.qexp!=null?', earliest expiry '+esc(fmtN(v.qexp))+(v.exp?' on '+esc(v.exp):''):''))+'</li>'; });
+  return '<details style="margin-top:6px"><summary class="hint" style="cursor:pointer">Figures saved on this device ('+li.length+')</summary><ul class="hist" style="margin-top:6px">'+li.join('')+'</ul><div class="hint">Compare them with the submitted report. If the submitted report is wrong, open it and send a correction request.</div></details>';
+}
+function openOn(fid,p){
+  var f=facOf(fid); if(!f) return;
+  function go(){ saveDraft(); S.dirty=false;
+    if($('period').querySelector('option[value="'+p+'"]')) $('period').value=p; else { $('outMsg').textContent=plabel(p)+' is closed for entry.'; return; }
+    if(S.cfg.level==='province'){ $('district').value=f.district; fillFacilities(); }
+    $('facility').value=fid; loadRecord(); window.scrollTo({top:$('selCard').offsetTop-10,behavior:'smooth'}); }
+  if(!S.dirty||draftable()) return go();
+  askDiscard('open another report').then(function(d){ if(d) go(); });
+}
+function updateNet(){
+  var on=isOnline(), m=!$('main').classList.contains('hidden');
+  $('net').textContent=on?'Online':'Offline'; $('net').className='netpill'+(on?'':' off');
+  $('net').title=on?'Connected':'No network. Entries are kept on this device.';
+  $('offBar').classList.toggle('hidden',on||!m);
+  if(S.rec&&!$('btnSave').disabled) $('btnSave').textContent=saveLabel();
+  renderOut();
+}
+function saveLabel(){ return S.rec&&S.rec.sub ? 'Submit correction' : (isOnline()?'Submit report':'Save to send later'); }
+window.addEventListener('online',function(){ updateNet(); setTimeout(function(){ flushOutbox(); if(S.code&&!S.packTried){ S.packTried=true; refreshPack(); } },1500); });
+window.addEventListener('offline',updateNet);
+setInterval(function(){ if(isOnline()) flushOutbox(); },60000);
+document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='hidden') saveDraft(); else if(isOnline()) flushOutbox(); });
+window.addEventListener('pagehide',saveDraft);
+function packText(p){var k=String(p.pack||'').trim(); if(!k)return ''; return /^\d+$/.test(k)?'pack of '+k:k;}
+function prodMeta(p){return [p.cat,p.form,packText(p)].filter(Boolean).join(' · ');}
+function limits(p){var s=S.cfg.settings; return {under:s.under_mos, min:p.min!=null?p.min:s.min_mos, max:p.max!=null?p.max:s.max_mos};}
+function blankLine(){return {m:true,soh:'',amc:'',qexp:'',exp:''};}
+function sameLine(a,b){a=a||blankLine();b=b||blankLine(); if(!!a.m!==!!b.m)return false; return FIELDS.every(function(f){return String(a[f]==null?'':a[f])===String(b[f]==null?'':b[f]);});}
+
+/* ---------- dialog (in-page, not the browser pop-up) ---------- */
+function changedCount(){ var n=0; S.cfg.products.forEach(function(p){ if(!sameLine(S.values[p.id],S.orig[p.id])) n++; }); return n; }
+function askDiscard(action,isLogout){
+  var where=$('facility').selectedOptions[0]?$('facility').selectedOptions[0].text:'this facility';
+  var n=changedCount();
+  var what = n ? '<b>'+n+' product'+(n===1?'':'s')+'</b> you changed' : 'Your entries';
+  return ask(isLogout ? 'Log out without submitting?' : 'You have changes that are not submitted',
+    what+' for <b>'+esc(where)+'</b>, '+esc(plabel($('period').value))+', '+(n===1?'has':'have')+' not been submitted. If you '+action+' now, everything you entered will be lost.'+
+      (isLogout?'<br><br>To keep it, choose <b>Keep editing</b> and tap <b>Submit</b> first.':''),
+    'Keep editing', isLogout ? 'Log out and discard' : 'Discard changes');
+}
+function ask(title,html,keep,go){
+  return new Promise(function(done){
+    $('dlgTitle').textContent=title; $('dlgText').innerHTML=html;
+    $('dlgYes').textContent=keep; $('dlgNo').textContent=go;
+    var bg=$('dlg'); bg.classList.add('show'); $('dlgYes').focus();
+    function close(v){ bg.classList.remove('show'); document.removeEventListener('keydown',key); $('dlgYes').onclick=$('dlgNo').onclick=bg.onclick=null; done(v); }
+    function key(e){ if(e.key==='Escape') close(false); if(e.key==='Tab'){ e.preventDefault(); (document.activeElement===$('dlgYes')?$('dlgNo'):$('dlgYes')).focus(); } }
+    $('dlgYes').onclick=function(){close(false);}; $('dlgNo').onclick=function(){close(true);};
+    bg.onclick=function(e){ if(e.target===bg) close(false); };
+    document.addEventListener('keydown',key);
+  });
+}
+
+/* ---------- correction request (facility staff, after logging in) ---------- */
+$('btnReqOpen').onclick=function(){
+  $('reqForm').classList.remove('hidden'); $('rqErr').textContent=''; $('rqOk').classList.add('hidden');
+  if(!$('rqName').value) $('rqName').value=recall('ph_name'); if(!$('rqPhone').value) $('rqPhone').value=recall('ph_phone');
+  $('rqName').focus();
+};
+$('btnReqBack').onclick=function(){ $('reqForm').classList.add('hidden'); };
+$('btnReqSend').onclick=function(){
+  var p={period:$('period').value,facilityId:$('facility').value,name:$('rqName').value,phone:$('rqPhone').value,what:$('rqWhat').value,reason:$('rqReason').value};
+  $('rqErr').textContent=''; var b=$('btnReqSend'); b.disabled=true; b.innerHTML='<span class="spinner"></span> Sending';
+  run('requestCorrection',S.code,p).then(function(r){
+    b.disabled=false; b.textContent='Send request to the district'; store('ph_name',p.name); store('ph_phone',p.phone);
+    $('rqWhat').value=''; $('rqReason').value='';
+    $('rqOk').innerHTML='Request <b>'+esc(r.id)+'</b> sent to <b>'+esc(r.district)+'</b> district for '+esc(r.facility)+', '+esc(r.period)+'. Keep the request number. The district will correct the report or call you on the number you gave.';
+    $('rqOk').classList.remove('hidden'); loadRequests();
+  }).catch(function(e){b.disabled=false;b.textContent='Send request to the district';$('rqErr').textContent=isNetErr(e)?'No network. A correction request needs network: try again when you are connected.':e;});
+};
+
+/* ---------- correction requests for the logged-in district ---------- */
+S.reqs=[];
+function loadRequests(){ run('listRequests',S.code).then(function(l){S.reqs=l;renderRequests();}).catch(function(){}); }
+$('reqShowAll').onchange=renderRequests;
+function rqm(t,bad){$('reqMsg').textContent=t||'';$('reqMsg').style.color=bad?'var(--bad)':'var(--ok)';}
+function renderRequests(){
+  var all=$('reqShowAll').checked, pend=S.reqs.filter(function(r){return r.status==='Pending';});
+  var list=all?S.reqs:pend;
+  var ap=!!(S.cfg&&S.cfg.approver);
+  $('reqCard').classList.toggle('hidden',!ap&&!S.reqs.length);
+  $('reqByWrap').classList.toggle('hidden',!ap);
+  $('reqTitle').textContent=ap?'Correction requests waiting for your approval: '+pend.length:'Correction requests sent from '+(S.cfg.level==='province'?'the province':S.cfg.district+' district')+': '+pend.length+' waiting for the approver';
+  if(!list.length){$('reqList').innerHTML='<div class="hint" style="margin-top:8px">'+(ap?'No requests waiting. ':'')+'Tick "Show decided requests" to see earlier ones.</div>';return;}
+  $('reqList').innerHTML=list.map(function(r){
+    var p=r.status==='Pending';
+    return '<div class="rq'+(p?' pend':'')+'"><b>'+esc(r.facility)+'</b> · '+esc(plabel(r.period))+'<span class="pill '+esc(r.status)+'">'+esc(r.status)+'</span>'+
+      '<div style="margin-top:4px">'+esc(r.what)+'</div><div class="meta">Reason: '+esc(r.reason)+'</div>'+
+      '<div class="meta">'+esc(r.id)+' · from '+esc(r.by)+', '+esc(r.phone)+' · '+esc(r.when)+(r.dby?' · '+esc(r.status.toLowerCase())+' by '+esc(r.dby)+' '+esc(r.don)+(r.note?': '+esc(r.note):''):'')+'</div>'+
+      (p&&ap?'<div class="acts"><button data-fix="'+esc(r.id)+'">Open and correct</button><input data-rjn="'+esc(r.id)+'" placeholder="Reason for rejecting"><button class="ghost" data-rj="'+esc(r.id)+'">Reject</button></div>':'')+'</div>';
+  }).join('');
+  $('reqList').querySelectorAll('[data-fix]').forEach(function(b){b.onclick=function(){openRequest(b.getAttribute('data-fix'));};});
+  $('reqList').querySelectorAll('[data-rj]').forEach(function(b){b.onclick=function(){
+    var id=b.getAttribute('data-rj'), note=$('reqList').querySelector('[data-rjn="'+id+'"]').value.trim(), by=$('reqBy').value.trim();
+    if(!by){rqm('Enter your name above before rejecting.',true);$('reqBy').focus();return;}
+    if(!note){rqm('Give the reason for rejecting the request, so the facility knows.',true);return;}
+    b.disabled=true; store('ph_approver',by); run('rejectRequest',S.code,id,by,note).then(function(l){S.reqs=l;renderRequests();rqm('Request '+id+' rejected. Call the facility to let them know.');}).catch(function(e){b.disabled=false;rqm(String(e),true);});
+  };});
+}
+function openRequest(id){
+  var r=S.reqs.filter(function(x){return x.id===id;})[0]; if(!r) return;
+  if(!$('reqBy').value.trim()){ rqm('Enter your name above first. It is recorded as the approving officer.',true); $('reqBy').focus(); return; }
+  store('ph_approver',$('reqBy').value.trim());
+  function go(){
+    S.dirty=false; S.pendingReq=r;
+    if(S.cfg.level==='province'){ $('district').value=r.district; fillFacilities(); }
+    $('period').value=r.period; $('facility').value=r.fid; loadRecord();
+  }
+  if(!S.dirty) return go();
+  askDiscard('open this request').then(function(d){ if(d) go(); });
+}
+
+/* ---------- version check: the page and the server code must come from the same release ---------- */
+var PAGE_VERSION='1.7 (29 Nov 2026)';
+function showVersion(sv){
+  var el=$('ver'); if(!el) return;
+  if(sv===PAGE_VERSION){ el.textContent='© 2026 NWPHO. All rights reserved.'; el.title='Version '+PAGE_VERSION; el.className=''; return; }
+  el.className='bad';
+  el.textContent='Version mismatch: this page is '+PAGE_VERSION+' but the server code is '+(sv||'an older version')+'. Replace Code.gs, Entry.html and Dashboard.html, then Deploy > Manage deployments > New version.';
+}
+
+/* ---------- login ---------- */
+$('btnLogin').onclick=doLogin;
+$('btnShow').onclick=function(){var c=$('code'),show=c.type==='password';c.type=show?'text':'password';this.textContent=show?'Hide':'Show';this.setAttribute('aria-label',show?'Hide passcode':'Show passcode');c.focus();};
+$('code').addEventListener('keydown',function(e){if(e.key==='Enter')doLogin();});
+function doLogin(){
+  var c=$('code').value.trim(); if(!c){$('loginErr').textContent='Enter the passcode.';return;}
+  $('btnLogin').disabled=true; $('btnLogin').innerHTML='<span class="spinner"></span> Checking';
+  function reset(){ $('btnLogin').disabled=false; $('btnLogin').textContent='Continue'; }
+  if(!isOnline()){ reset(); offlineLogin(c); return; }
+  run('login',c).then(function(r){
+    reset();
+    if(!r.ok){$('loginErr').textContent=r.error;return;}
+    S.code=c; S.cfg=r; S.packTried=true; keepLogin(c,r); startApp(); refreshPack(); setTimeout(flushOutbox,800);
+  }).catch(function(e){ reset(); if(isNetErr(e)) offlineLogin(c); else $('loginErr').textContent=e; });
+}
+function offlineLogin(c){
+  hashCode(c).then(function(h){
+    var k=(lsGet('ph_off_logins')||{})[h];
+    if(!k){ $('loginErr').textContent='No network, and this passcode has not been used on this device before. Log in once with network; after that the form also works offline.'; return; }
+    S.code=c; S.cfg=clone(k.cfg); S.cfg.periods=freshPeriods(S.cfg.periods); S.packTried=false; startApp();
+  });
+}
+$('logout').onclick=function(e){e.preventDefault();
+  if(!S.dirty||draftable()){ saveDraft(); logout(); return; }
+  askDiscard('log out',true).then(function(discard){ if(discard) logout(); });
+};
+/* Log out without reloading: a reload inside a Google Sites embed leaves a blank frame. */
+function logout(){
+  S.code=''; S.cfg=null; S.rec=null; S.recKey=null; S.queued=null; S.values={}; S.orig={}; S.dirty=false; S.sec=0; $('outCard').classList.add('hidden'); $('outMsg').textContent='';
+  hideWarn(); msg(''); $('amendReason').value='';
+  $('period').innerHTML=''; $('district').innerHTML=''; $('facility').innerHTML=''; $('recStatus').textContent='';
+  $('formArea').classList.add('hidden'); $('savebar').classList.add('hidden');
+  $('main').classList.add('hidden'); $('logout').classList.add('hidden'); $('who').textContent=''; S.reqs=[]; $('reqCard').classList.add('hidden'); document.body.classList.remove('approver'); $('apBanner').classList.add('hidden');
+  $('code').value=''; $('code').type='password'; $('btnShow').textContent='Show'; $('login').classList.remove('hidden');
+  $('loginErr').textContent=''; $('loginInfo').textContent='You have logged out. Enter a passcode to continue.';
+  renderOut(); updateNet();
+  window.scrollTo(0,0); $('code').focus();
+}
+function startApp(){
+  $('loginInfo').textContent='';
+  $('login').classList.add('hidden'); $('main').classList.remove('hidden'); $('logout').classList.remove('hidden');
+  var lv=S.cfg.level;
+  $('who').textContent = lv==='province' ? 'Provincial user' : S.cfg.district+' District';
+  $('period').innerHTML = S.cfg.periods.map(function(p){return '<option value="'+p+'">'+plabel(p)+'</option>';}).join('');
+  S.cats=[]; S.cfg.products.forEach(function(p){if(S.cats.indexOf(p.cat)<0)S.cats.push(p.cat);});
+  var dists=[]; S.cfg.facilities.forEach(function(f){if(dists.indexOf(f.district)<0)dists.push(f.district);}); dists.sort();
+  $('distWrap').classList.toggle('hidden',lv!=='province');
+  if(lv==='province') $('district').innerHTML='<option value="">Select district</option>'+dists.map(function(d){return '<option>'+esc(d)+'</option>';}).join('');
+  fillFacilities();
+  S.reqs=[]; $('reqCard').classList.add('hidden'); $('reqBy').value=recall('ph_approver'); rqm(''); loadRequests();
+  /* the approver code only shows the requests; a report opens from a request */
+  $('selCard').classList.toggle('hidden',!!S.cfg.approver);
+  document.body.classList.toggle('approver',!!S.cfg.approver); $('apBanner').classList.toggle('hidden',!S.cfg.approver);
+  if(S.cfg.approver){ $('who').textContent+=' · Approver'; $('apWhere').textContent=(lv==='province'?'all districts':S.cfg.district+' district'); $('reqShowAll').checked=false; $('reqCard').classList.remove('hidden'); $('reqTitle').textContent='Correction requests waiting for your approval: loading…'; }
+  showVersion(S.cfg.version); updateNet(); offHint(); renderOut();
+  var st=S.cfg.settings;
+  $('legend').innerHTML='Months of stock: <span class="badge S">0 = Stocked out</span><span class="badge U">below '+st.under_mos+' = Under stock</span><span class="badge L">'+st.under_mos+' to '+(st.min_mos-0.1).toFixed(1)+' = Low stock</span><span class="badge A">'+st.min_mos+' to '+st.max_mos+' = Adequate</span><span class="badge O">above '+st.max_mos+' = Overstock</span>';
+  $('reportedBy').value=recall('ph_name'); $('phone').value=recall('ph_phone');
+  if(!S.wired){ S.wired=true;
+    ['period','district','facility'].forEach(function(id){
+      var prev=$(id).value;
+      $(id).addEventListener('focus',function(){prev=$(id).value;});
+      $(id).addEventListener('change',function(){
+        var next=$(id).value;
+        function go(){ saveDraft(); S.dirty=false; $(id).value=next; prev=next; if(id==='district')fillFacilities(); loadRecord(); }
+        if(!S.dirty||draftable()){ go(); return; }
+        $(id).value=prev;
+        askDiscard(id==='period'?'change the month':(id==='district'?'change the district':'open another facility'))
+          .then(function(discard){ if(discard) go(); });
+      });
+    });
+    $('amendReason').addEventListener('input',function(){S.dirty=true;});
+    ['reportedBy','phone'].forEach(function(id){ $(id).addEventListener('input',function(){ if(draftable()){ S.dirty=true; saveDraftSoon(); } }); });
+  }
+}
+function fillFacilities(){
+  var lv=S.cfg.level;
+  var d = lv==='province' ? $('district').value : S.cfg.district;
+  var list=S.cfg.facilities.filter(function(f){return f.district===d;}).sort(function(a,b){return a.name.localeCompare(b.name);});
+  var keep=$('facility').value;
+  $('facility').innerHTML='<option value="">'+(d?'Select facility':'Select a district first')+'</option>'+list.map(function(f){return '<option value="'+f.id+'">'+esc(f.name)+'</option>';}).join('');
+  if(keep&&list.some(function(f){return String(f.id)===String(keep);})) $('facility').value=keep;
+}
+
+/* ---------- load ---------- */
+function loadRecord(){
+  var fid=$('facility').value, p=$('period').value;
+  hideWarn();
+  if(!fid){S.recKey=null;S.rec=null;S.queued=null;renderOut();$('formArea').classList.add('hidden');$('savebar').classList.add('hidden');$('recStatus').textContent='';return;}
+  S.loading=fid+'|'+p;
+  if(!isOnline()){ applyRecord(recFromDevice(fid,p)); return; }
+  $('recStatus').innerHTML='<span class="spinner" style="border-color:var(--brand);border-right-color:transparent"></span> Loading…';
+  run('getReport',S.code,p,fid).then(function(rec){ if(S.loading!==fid+'|'+p) return; keepRec(fid,p,rec); applyRecord(rec); })
+    .catch(function(e){ if(S.loading!==fid+'|'+p) return; if(isNetErr(e)) applyRecord(recFromDevice(fid,p)); else $('recStatus').innerHTML='<span style="color:var(--bad)">'+esc(e)+'</span>';});
+}
+function applyRecord(rec){
+  $('reqForm').classList.add('hidden'); $('rqOk').classList.add('hidden'); $('rqErr').textContent='';
+  S.rec=rec; S.values={}; S.orig={}; S.unlock=false; $('amendReason').value=''; $('corrReq').value=''; $('corrApp').value='';
+  S.cfg.products.forEach(function(p){
+    var v=rec.values&&rec.values[p.id];
+    S.orig[p.id]=v?JSON.parse(JSON.stringify(v)):null;
+    S.values[p.id]=v?JSON.parse(JSON.stringify(v)):blankLine();
+    // a product the facility marked "not managed" last month starts as not managed
+    if(!v && rec.prev && rec.prev[p.id] && rec.prev[p.id].m===false) S.values[p.id].m=false;
+  });
+  if(rec.sub&&rec.sub.phone) $('phone').value=rec.sub.phone;
+  var p=$('period').value, fid=$('facility').value;
+  S.recKey={fid:fid,p:p}; S.queued=null; S.draftAt=0;
+  var q0=!rec.sub&&outItem(fid,p), dr=!rec.sub&&!q0&&lsGet(draftKey(fid,p));
+  if(rec.sub&&!rec.offline) dropDraft(fid,p);
+  if(q0||dr){
+    var src=q0?q0.payload.lines:dr.values;
+    S.cfg.products.forEach(function(pp){ if(src[pp.id]) S.values[pp.id]=clone(src[pp.id]); });
+    $('reportedBy').value=q0?q0.payload.reportedBy:(dr.by||$('reportedBy').value); $('phone').value=q0?(q0.payload.phone||''):(dr.phone||$('phone').value);
+    if(q0) S.queued=q0; else S.draftAt=dr.at;
+  }
+  $('recStatus').innerHTML = rec.sub
+    ? 'Report for <b>'+plabel(p)+'</b> submitted '+esc(rec.sub.first)+' by '+esc(rec.sub.by)+(rec.sub.updated!==rec.sub.first?'. Last updated '+esc(rec.sub.updated)+' by '+esc(rec.sub.upby):'')+'.'
+    : 'Nothing submitted yet for <b>'+plabel(p)+'</b>.'+(Object.keys(rec.prev||{}).length?' Last month\'s figures are shown under each product as a guide.':'');
+  if(rec.offline) $('recStatus').innerHTML = '<b style="color:var(--warn)">Offline.</b> '+(rec.at?'Showing what this device last saw from the server ('+esc(when(rec.at))+'). ':'This device has no saved copy of this report, so last month\'s figures are not shown. ')+
+    (rec.sub?'':'When the report is sent, the server checks that the facility has not already submitted this month. ')+$('recStatus').innerHTML;
+  if(S.draftAt) $('recStatus').innerHTML += ' <span style="color:var(--brand)">Your unsent entries from '+esc(when(S.draftAt))+' were brought back from this device.</span> <a href="#" id="dropDraft">Discard them</a>';
+  S.dirty=false; msg(''); S.reqId=''; $('amReqId').textContent='';
+  if($('dropDraft')) $('dropDraft').onclick=function(e){ e.preventDefault();
+    ask('Discard the unsent entries?','The figures typed on this device for <b>'+esc(facOf(fid)?facOf(fid).name:'')+'</b>, '+esc(plabel(p))+' will be cleared. Nothing has been sent, so nothing changes on the server.','Keep them','Discard').then(function(go){ if(go){ dropDraft(fid,p); applyRecord(rec); renderOut(); } }); };
+  renderOut();
+  var q=S.pendingReq; S.pendingReq=null;
+  if(q && rec.sub && q.fid===$('facility').value && q.period===p){
+    S.unlock=true; S.reqId=q.id; if($('reqBy').value.trim()&&(S.cfg.approver||!$('reportedBy').value.trim())) $('reportedBy').value=$('reqBy').value.trim(); $('amReqId').textContent='(request '+q.id+')';
+    $('corrReq').value=q.by+(q.phone?' ('+q.phone+')':''); $('amendReason').value=q.what+' Reason: '+q.reason; if($('reqBy').value.trim()) $('corrApp').value=$('reqBy').value.trim();
+    setTimeout(function(){ msg('Request '+q.id+': change the figures the facility asked for, add your name as approver, then submit.'); $('amendbox').scrollIntoView({behavior:'smooth',block:'center'}); },50);
+  }
+  $('formArea').classList.remove('hidden'); $('savebar').classList.remove('hidden');
+  if(S.sec>=S.cats.length) S.sec=0;
+  render();
+}
+
+function render(){
+  var r=S.rec;
+  var am=(r&&r.amendments)||[];
+  $('histCard').classList.toggle('hidden',!am.length);
+  $('hist').innerHTML=am.map(function(a){return '<li><b>'+esc(a.product)+'</b>, '+esc(a.field)+': '+esc(a.was===''?'blank':a.was)+' &rarr; '+esc(a.now===''?'blank':a.now)+'. '+esc(a.reason)+' <span class="hint">('+(a.requested?'requested by '+esc(a.requested)+', ':'')+(a.approved?'approved by '+esc(a.approved)+', ':'')+'entered by '+esc(a.by)+', '+esc(a.when)+')</span></li>';}).join('');
+  $('btnSave').textContent = saveLabel();
+  buildTabs(); renderSection(); updateCounts(); updateAmendBox();
+}
+function catProducts(i){var c=S.cats[i];return S.cfg.products.filter(function(p){return p.cat===c;});}
+function buildTabs(){
+  $('tabs').innerHTML=S.cats.map(function(c,i){
+    return '<button class="tab'+(i===S.sec?' on':'')+'" data-i="'+i+'">'+esc(c)+'<span class="cnt" id="cnt'+i+'"></span></button>';
+  }).join('');
+  document.querySelectorAll('.tab').forEach(function(t){t.onclick=function(){S.sec=Number(t.getAttribute('data-i'));buildTabs();renderSection();updateCounts();window.scrollTo({top:$('tabs').offsetTop-10,behavior:'smooth'});};});
+}
+
+function fmtN(v){return v===''||v==null?'–':Number(v).toLocaleString('en-US');}
+function prevText(p){
+  var pv=S.rec&&S.rec.prev&&S.rec.prev[p.id]; if(!pv) return '';
+  var mon=plabel(S.rec.prevPeriod);
+  if(pv.m===false) return mon+': not managed here';
+  var mos=pv.soh!==''&&pv.amc!==''&&Number(pv.amc)>0?(Number(pv.soh)/Number(pv.amc)).toFixed(1):'–';
+  return mon+': stock '+fmtN(pv.soh)+' · AMC '+fmtN(pv.amc)+' · months of stock '+mos+(pv.exp?' · earliest expiry '+pv.exp:'');
+}
+function renderSection(){
+  var list=catProducts(S.sec);
+  var html='<div class="sec-title">'+esc(S.cats[S.sec])+'</div><div class="hint">'+list.length+' product'+(list.length===1?'':'s')+'. Tick "Not stocked here" for products this facility does not keep, so they are not counted as stock-outs.</div>';
+  list.forEach(function(p){
+    var v=S.values[p.id];
+    html+='<div class="prod'+(v.m?'':' off')+'" id="p_'+p.id+'">'+
+      '<div class="ph"><div class="pt"><div class="pn">'+esc(p.name)+'</div><div class="pm">'+esc(prodMeta(p))+'</div></div>'+
+      '<label class="nm"><input type="checkbox" data-nm="'+p.id+'"'+(v.m?'':' checked')+'> Not stocked here</label></div>'+
+      '<div class="pg">'+
+        '<div><label for="i_'+p.id+'_soh">Stock on hand</label><input id="i_'+p.id+'_soh" type="number" min="0" step="1" inputmode="numeric" data-p="'+p.id+'" data-f="soh" value="'+esc(v.soh)+'"></div>'+
+        '<div><label for="i_'+p.id+'_amc">Average monthly consumption</label><input id="i_'+p.id+'_amc" type="number" min="0" step="any" inputmode="decimal" data-p="'+p.id+'" data-f="amc" value="'+esc(v.amc)+'"></div>'+
+        '<div class="cmos"><label>Months of stock</label><div class="mos" id="mos_'+p.id+'"></div></div>'+
+        '<div class="cq"><label for="i_'+p.id+'_qexp">Quantity of earliest expiry</label><input id="i_'+p.id+'_qexp" type="number" min="0" step="1" inputmode="numeric" data-p="'+p.id+'" data-f="qexp" value="'+esc(v.qexp)+'"></div>'+
+        '<div class="cd"><label for="i_'+p.id+'_exp">Earliest expiry date</label><input id="i_'+p.id+'_exp" type="date" data-p="'+p.id+'" data-f="exp" value="'+esc(v.exp)+'"></div>'+
+      '</div>'+
+      '<div class="prev">'+esc(prevText(p))+'</div>'+
+      '<div class="pw" id="pw_'+p.id+'"></div><span class="was" id="was_'+p.id+'"></span>'+
+    '</div>';
+  });
+  $('sectionCard').innerHTML=html;
+  $('sectionCard').querySelectorAll('[data-f]').forEach(function(el){
+    el.addEventListener('input',function(){
+      var id=el.getAttribute('data-p'); S.values[id][el.getAttribute('data-f')]=el.value; changed(id);
+    });
+  });
+  $('sectionCard').querySelectorAll('[data-nm]').forEach(function(el){
+    el.addEventListener('change',function(){
+      var id=el.getAttribute('data-nm'); S.values[id].m=!el.checked;
+      $('p_'+id).classList.toggle('off',el.checked); changed(id);
+    });
+  });
+  list.forEach(function(p){refreshLine(p);});
+  $('btnPrev').disabled=S.sec<=0; $('btnNext').disabled=S.sec>=S.cats.length-1;
+  updateAmendBox();
+}
+function changed(id){
+  S.dirty=true; msg(draftable()?'Not submitted yet. Saved on this device as you type.':'Changes not yet submitted'); saveDraftSoon();
+  refreshLine(S.cfg.products.filter(function(p){return p.id===id;})[0]); updateCounts(); updateAmendBox();
+}
+$('btnPrev').onclick=function(){step(-1);}; $('btnNext').onclick=function(){step(1);};
+function step(d){
+  var i=S.sec+d; if(i<0||i>=S.cats.length)return;
+  S.sec=i; buildTabs(); renderSection(); updateCounts(); window.scrollTo({top:$('tabs').offsetTop-10,behavior:'smooth'});
+}
+
+/* ---------- calculations and checks ---------- */
+function num(v){ if(v===''||v===undefined||v===null)return null; var n=Number(v); return isNaN(n)?null:n; }
+function statusOf(p,v){
+  if(!v.m) return '';
+  var soh=num(v.soh), amc=num(v.amc), L=limits(p);
+  if(soh===null) return '';
+  if(soh<=0) return 'S';
+  if(amc===null||amc<=0) return 'Z';
+  var m=Math.round(soh/amc*10)/10; return m<L.under?'U':(m<L.min?'L':(m>L.max?'O':'A'));
+}
+function periodEnd(){var a=$('period').value.split('-'); return new Date(Number(a[0]),Number(a[1]),0);}
+function lineIssues(p){
+  var v=S.values[p.id], out=[];
+  if(!v.m) return out;
+  ['soh','amc','qexp'].forEach(function(f){
+    var raw=v[f]; if(raw===''||raw==null) return; var n=Number(raw);
+    if(isNaN(n)||n<0||(f!=='amc'&&Math.floor(n)!==n)) out.push({hard:true,f:f,msg:(f==='soh'?'Stock on hand':f==='amc'?'AMC':'Quantity of earliest expiry')+' must be '+(f==='amc'?'a number':'a whole number')+', 0 or more'});
+  });
+  if(out.length) return out;
+  var soh=num(v.soh), amc=num(v.amc), q=num(v.qexp);
+  if(soh===null) out.push({blank:true,f:'soh',msg:'Stock on hand is blank'});
+  if(amc===null) out.push({blank:true,f:'amc',msg:'Average monthly consumption is blank'});
+  if(q!==null&&soh!==null&&q>soh) out.push({f:'qexp',msg:'Quantity of earliest expiry ('+q+') is more than stock on hand ('+soh+')'});
+  if(soh>0&&!v.exp) out.push({f:'exp',msg:'There is stock but no earliest expiry date'});
+  if(soh>0&&q===null) out.push({f:'qexp',msg:'There is stock but no quantity of earliest expiry'});
+  if(v.exp){
+    var d=new Date(v.exp+'T00:00:00');
+    if(isNaN(d.getTime())) out.push({hard:true,f:'exp',msg:'Earliest expiry date is not a valid date'});
+    else if(d<=periodEnd()&&soh>0) out.push({f:'exp',msg:'Earliest expiry date is on or before the end of the month, so expired stock is included in stock on hand'});
+    else if(d.getFullYear()>periodEnd().getFullYear()+8) out.push({f:'exp',msg:'Earliest expiry date is more than 8 years away. Check the year'});
+  }
+  var pv=S.rec&&S.rec.prev&&S.rec.prev[p.id];
+  if(pv&&pv.m!==false&&num(pv.amc)>0&&amc!==null&&(amc>num(pv.amc)*3||amc<num(pv.amc)/3)) out.push({f:'amc',msg:'AMC ('+amc+') is very different from last month ('+pv.amc+')'});
+  return out;
+}
+function refreshLine(p){
+  var v=S.values[p.id], st=statusOf(p,v), soh=num(v.soh), amc=num(v.amc);
+  var el=$('mos_'+p.id);
+  if(el){
+    var n = !v.m ? '' : (soh===null ? '–' : (soh<=0 ? '0' : (amc>0 ? (soh/amc).toFixed(1) : '–')));
+    el.innerHTML='<span class="n">'+n+'</span>'+(st?'<span class="badge '+st+'">'+STATUS[st]+'</span>':(v.m?'<span class="badge X">Enter stock and AMC</span>':''));
+  }
+  var iss=lineIssues(p), bad={};
+  iss.forEach(function(i){if(!i.blank)bad[i.f]=true;});
+  FIELDS.forEach(function(f){var inp=$('i_'+p.id+'_'+f); if(inp) inp.classList.toggle('bad',!!bad[f]);});
+  var pw=$('pw_'+p.id); if(pw) pw.textContent=iss.filter(function(i){return !i.blank;}).map(function(i){return i.msg;}).join('. ');
+  var card=$('p_'+p.id); if(card) card.classList.toggle('flag',iss.some(function(i){return !i.blank;}));
+  var w=$('was_'+p.id);
+  if(w){
+    var o=S.orig[p.id];
+    if(S.rec&&S.rec.sub&&o&&!sameLine(v,o)){
+      w.textContent='Changed. Was: '+(o.m===false?'not stocked here':'stock '+fmtN(o.soh)+', AMC '+fmtN(o.amc)+', earliest expiry '+fmtN(o.qexp)+(o.exp?' on '+o.exp:''));
+    } else w.textContent='';
+  }
+}
+function lineDone(p){var v=S.values[p.id]; if(!v.m) return true; return num(v.soh)!==null&&num(v.amc)!==null&&(num(v.soh)===0||!!v.exp);}
+function updateCounts(){
+  S.cats.forEach(function(c,i){
+    var fs=catProducts(i), done=fs.filter(lineDone).length;
+    var el=$('cnt'+i); if(el){el.textContent=done+'/'+fs.length; el.className='cnt'+(done===fs.length?' done':'');}
+  });
+}
+function changedSubmitted(){
+  if(!(S.rec&&S.rec.sub)) return [];
+  return S.cfg.products.filter(function(p){ return S.orig[p.id] && !sameLine(S.values[p.id],S.orig[p.id]); });
+}
+function locked(){ return !!((S.rec&&S.rec.sub&&!S.unlock)||S.queued); }
+function syncApprover(){ var ap=!!(S.cfg&&S.cfg.approver); $('btnReqOpen').style.display=ap?'none':''; }
+function updateAmendBox(){
+  var lk=locked(), corr=!!(S.rec&&S.rec.sub&&S.unlock); syncApprover();
+  $('lockbox').classList.toggle('hidden',!lk||!!S.queued); $('amendbox').classList.toggle('hidden',!corr);
+  $('qbox').classList.toggle('hidden',!S.queued);
+  if(S.queued){ var q=S.queued; $('qText').innerHTML='Submitted on this device '+esc(when(q.at))+' by '+esc(q.payload.reportedBy)+'. '+
+    (q.state==='failed'?'<b style="color:var(--bad)">Not sent: '+esc(q.error)+'</b>':'It is sent automatically when there is network while someone is logged in on this device. Do not clear the browser data on this device before it is sent.'); }
+  $('sectionCard').classList.toggle('locked',lk);
+  $('sectionCard').querySelectorAll('input').forEach(function(el){el.disabled=lk;});
+  ['btnCopyAmc','reportedBy','phone'].forEach(function(id){$(id).disabled=lk;});
+  $('btnSave').style.display=lk?'none':'';
+}
+$('btnQEdit').onclick=function(){
+  var q=S.queued; if(!q) return;
+  if(S.flushing===q.id){ msg('It is being sent right now. Wait a moment.','bad'); return; }
+  lsSet(draftKey(q.fid,q.period),{fid:q.fid,p:q.period,facility:q.facility,district:q.district,values:q.payload.lines,by:q.payload.reportedBy,phone:q.payload.phone,at:Date.now()});
+  removeOut(q.id); S.queued=null; applyRecord(S.rec); msg('You can change the figures. Press Submit again when you are done.'); };
+$('btnSendNow').onclick=function(){ $('outMsg').textContent=''; flushOutbox(); };
+$('btnCancelCorr').onclick=function(){
+  if(S.cfg&&S.cfg.approver){ backToList('Correction cancelled. Nothing was changed. The request is still waiting.'); return; }
+  applyRecord(S.rec); msg('Correction cancelled. Nothing was changed.'); };
+function backToList(t){
+  S.dirty=false; S.rec=null; $('formArea').classList.add('hidden'); $('savebar').classList.add('hidden'); $('recStatus').textContent='';
+  rqm(t||''); $('reqCard').scrollIntoView({behavior:'smooth',block:'start'});
+}
+function problems(){
+  var out=[], blank=[];
+  S.cfg.products.forEach(function(p){
+    lineIssues(p).forEach(function(i){
+      if(i.blank){ if(blank.indexOf(p.name)<0) blank.push(p.name); return; }
+      out.push({hard:i.hard,cat:p.cat,msg:p.name+': '+i.msg});
+    });
+  });
+  if(blank.length) out.push({msg:blank.length+' product'+(blank.length>1?'s have':' has')+' blank stock on hand or AMC ('+blank.slice(0,4).join('; ')+(blank.length>4?'; …':'')+'). Enter 0 where there is none, or tick "Not stocked here", so the dashboard can tell a stock-out from "not reported".'});
+  return out;
+}
+function hideWarn(){$('warnbox').style.display='none';}
+$('btnCopyAmc').onclick=function(){
+  var n=0, pv=(S.rec&&S.rec.prev)||{};
+  S.cfg.products.forEach(function(p){var v=S.values[p.id], o=pv[p.id]; if(v.m&&(v.amc===''||v.amc==null)&&o&&o.m!==false&&o.amc!==''){v.amc=o.amc;n++;}});
+  if(n){S.dirty=true; renderSection(); updateCounts(); updateAmendBox(); msg(n+' AMC box'+(n>1?'es':'')+' filled from last month. Check them before you submit.');}
+  else msg(Object.keys(pv).length?'No blank AMC boxes to fill.':'There is no report for last month to copy from.');
+};
+
+/* ---------- submit ---------- */
+$('btnSave').onclick=function(){
+  if(!$('reportedBy').value.trim()){msg('Enter the name of the person reporting.','bad');$('reportedBy').focus();return;}
+  if(S.rec&&S.rec.sub){
+    if(!S.unlock){msg('This report is locked. Choose "Correct this report" to change it.','bad');return;}
+    if(!$('corrReq').value.trim()){msg('Enter who at the facility asked for the correction.','bad');$('corrReq').focus();return;}
+    if(!$('corrApp').value.trim()){msg('Enter the district officer who approved the correction.','bad');$('corrApp').focus();return;}
+    if(!$('amendReason').value.trim()){msg('Give the reason for the correction.','bad');$('amendReason').focus();return;}
+    if(!changedSubmitted().length){msg('No figures were changed, so there is nothing to correct.','bad');return;}
+  }
+  var probs=problems();
+  var hard=probs.filter(function(p){return p.hard;});
+  if(hard.length){ msg(hard[0].msg,'bad'); var ci=S.cats.indexOf(hard[0].cat); if(ci>=0&&ci!==S.sec){S.sec=ci;buildTabs();renderSection();updateCounts();} return; }
+  if(probs.length){
+    $('warnlist').innerHTML=probs.map(function(p){return '<li>'+esc(p.msg)+'</li>';}).join('');
+    $('warnbox').style.display='block'; window.scrollTo({top:$('warnbox').offsetTop-10,behavior:'smooth'}); return;
+  }
+  doSave();
+};
+$('btnSaveAnyway').onclick=function(){hideWarn();doSave();};
+$('btnFix').onclick=hideWarn;
+function msg(t,c){$('saveMsg').textContent=t;$('saveMsg').className='msg '+(c||'');}
+function doSave(){
+  var lines={};
+  S.cfg.products.forEach(function(p){
+    var v=S.values[p.id];
+    // send a product only if it has something in it, was saved before, or is marked not stocked
+    if(S.orig[p.id] || !v.m || FIELDS.some(function(f){return String(v[f]==null?'':v[f])!=='';})) lines[p.id]=v;
+  });
+  if(!Object.keys(lines).length){msg('Nothing entered yet.','bad');return;}
+  var payload={period:$('period').value,facilityId:$('facility').value,reportedBy:$('reportedBy').value,phone:$('phone').value,amendReason:$('amendReason').value,lines:lines};
+  if(S.rec&&S.rec.sub) payload.correction={requestedBy:$('corrReq').value,approvedBy:$('corrApp').value,reason:$('amendReason').value,requestId:S.reqId||''};
+  store('ph_name',payload.reportedBy); store('ph_phone',payload.phone);
+  var isCorr=!!(S.rec&&S.rec.sub), fid=payload.facilityId, per=payload.period;
+  if(!isOnline()){
+    if(isCorr){ msg('A correction needs network. Connect and press Submit correction again.','bad'); return; }
+    queueReport(payload); return;
+  }
+  var label=$('btnSave').textContent;
+  $('btnSave').disabled=true; $('btnSave').innerHTML='<span class="spinner"></span> Submitting';
+  run('saveReport',S.code,payload).then(function(rec){
+    $('btnSave').disabled=false;
+    dropDraft(fid,per); keepRec(fid,per,rec);
+    var rid=S.reqId; applyRecord(rec); if(rid) loadRequests();
+    if(S.cfg.approver){ backToList('Request '+rid+' corrected: '+rec.amendedCount+' change'+(rec.amendedCount>1?'s':'')+' recorded. The report is locked again.'); }
+    msg((rid?'Request '+rid+' marked corrected. ':'')+(rec.amendedCount?'Correction saved '+rec.sub.updated+'. '+rec.amendedCount+' change'+(rec.amendedCount>1?'s':'')+' recorded':'Report submitted '+rec.sub.updated)+'. The report is locked again.','ok');
+  }).catch(function(e){ $('btnSave').disabled=false; $('btnSave').textContent=saveLabel();
+    if(!isCorr&&isNetErr(e)){ queueReport(payload); return; }
+    msg(nice(e),'bad'); });
+}
+window.addEventListener('beforeunload',function(e){ saveDraft(); if(S.dirty&&!draftable()){e.preventDefault();e.returnValue='';}});
+renderOut(); updateNet();
+</script>
+<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.7 (29 Nov 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
+</body>
+</html>
