@@ -611,7 +611,7 @@ function openRequest(id){
 }
 
 /* ---------- version check: the page and the server code must come from the same release ---------- */
-var PAGE_VERSION='1.8 (29 Nov 2026)';
+var PAGE_VERSION='1.9 (30 Nov 2026)';
 function showVersion(sv){
   var el=$('ver'); if(!el) return;
   if(sv===PAGE_VERSION){ el.textContent='© 2026 NWPHO. All rights reserved.'; el.title='Version '+PAGE_VERSION; el.className=''; return; }
@@ -697,7 +697,7 @@ function startApp(){
 function fillFacilities(){
   var lv=S.cfg.level;
   var d = lv==='province' ? $('district').value : S.cfg.district;
-  var list=S.cfg.facilities.filter(function(f){return f.district===d;}).sort(function(a,b){return a.name.localeCompare(b.name);});
+  var list=S.cfg.facilities.filter(function(f){return f.district===d;}).sort(function(a,b){return ((a.dho?1:0)-(b.dho?1:0))||a.name.localeCompare(b.name);}); /* the DHO pharmacy store last */
   var keep=$('facility').value;
   $('facility').innerHTML='<option value="">'+(d?'Select facility':'Select a district first')+'</option>'+list.map(function(f){return '<option value="'+f.id+'">'+esc(f.name)+'</option>';}).join('');
   if(keep&&list.some(function(f){return String(f.id)===String(keep);})) $('facility').value=keep;
@@ -989,6 +989,6 @@ function doSave(){
 window.addEventListener('beforeunload',function(e){ saveDraft(); if(S.dirty&&!draftable()){e.preventDefault();e.returnValue='';}});
 renderOut(); updateNet();
 </script>
-<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.8 (29 Nov 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
+<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.9 (30 Nov 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
 </body>
 </html>
