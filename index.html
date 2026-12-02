@@ -243,11 +243,8 @@ window.OFFLINE_APP=true;
 
     <div id="formArea" class="hidden">
       <div class="card">
-        <div class="hint">Count the stock at the end of the reporting month. Enter quantities in the pack size shown under each product (for example bottles of 30). Months of stock is worked out for you: stock on hand ÷ average monthly consumption.</div>
+        <div class="hint">Count the stock at the end of the reporting month. Enter quantities in the pack size shown under each product (for example bottles of 30). Type this month's average monthly consumption (AMC) for every product. Months of stock is worked out for you: stock on hand ÷ AMC.</div>
         <div class="legend" id="legend"></div>
-        <div class="tools">
-          <button class="ghost" id="btnCopyAmc" title="Fill blank AMC boxes with last month's AMC">Copy last month's AMC into blank boxes</button>
-        </div>
       </div>
 
       <div class="lockbox hidden" id="lockbox">
@@ -611,7 +608,7 @@ function openRequest(id){
 }
 
 /* ---------- version check: the page and the server code must come from the same release ---------- */
-var PAGE_VERSION='1.10 (1 Dec 2026)';
+var PAGE_VERSION='1.11 (2 Dec 2026)';
 function showVersion(sv){
   var el=$('ver'); if(!el) return;
   if(sv===PAGE_VERSION){ el.textContent='© 2026 NWPHO. All rights reserved.'; el.title='Version '+PAGE_VERSION; el.className=''; return; }
@@ -901,7 +898,7 @@ function updateAmendBox(){
     (q.state==='failed'?'<b style="color:var(--bad)">Not sent: '+esc(q.error)+'</b>':'It is sent automatically when there is network while someone is logged in on this device. Do not clear the browser data on this device before it is sent.'); }
   $('sectionCard').classList.toggle('locked',lk);
   $('sectionCard').querySelectorAll('input').forEach(function(el){el.disabled=lk;});
-  ['btnCopyAmc','reportedBy','phone'].forEach(function(id){$(id).disabled=lk;});
+  ['reportedBy','phone'].forEach(function(id){$(id).disabled=lk;});
   $('btnSave').style.display=lk?'none':'';
 }
 $('btnQEdit').onclick=function(){
@@ -929,12 +926,6 @@ function problems(){
   return out;
 }
 function hideWarn(){$('warnbox').style.display='none';}
-$('btnCopyAmc').onclick=function(){
-  var n=0, pv=(S.rec&&S.rec.prev)||{};
-  S.cfg.products.forEach(function(p){var v=S.values[p.id], o=pv[p.id]; if(v.m&&(v.amc===''||v.amc==null)&&o&&o.m!==false&&o.amc!==''){v.amc=o.amc;n++;}});
-  if(n){S.dirty=true; renderSection(); updateCounts(); updateAmendBox(); msg(n+' AMC box'+(n>1?'es':'')+' filled from last month. Check them before you submit.');}
-  else msg(Object.keys(pv).length?'No blank AMC boxes to fill.':'There is no report for last month to copy from.');
-};
 
 /* ---------- submit ---------- */
 $('btnSave').onclick=function(){
@@ -989,6 +980,6 @@ function doSave(){
 window.addEventListener('beforeunload',function(e){ saveDraft(); if(S.dirty&&!draftable()){e.preventDefault();e.returnValue='';}});
 renderOut(); updateNet();
 </script>
-<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.10 (1 Dec 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
+<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.11 (2 Dec 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
 </body>
 </html>
