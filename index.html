@@ -608,7 +608,7 @@ function openRequest(id){
 }
 
 /* ---------- version check: the page and the server code must come from the same release ---------- */
-var PAGE_VERSION='1.13 (6 Dec 2026)';
+var PAGE_VERSION='1.14 (6 Dec 2026)';
 function showVersion(sv){
   var el=$('ver'); if(!el) return;
   if(sv===PAGE_VERSION){ el.textContent='© 2026 NWPHO. All rights reserved.'; el.title='Version '+PAGE_VERSION; el.className=''; return; }
@@ -844,9 +844,10 @@ function lineIssues(p){
   var soh=num(v.soh), amc=num(v.amc), q=num(v.qexp);
   if(soh===null) out.push({blank:true,f:'soh',msg:'Stock on hand is blank'});
   if(amc===null) out.push({blank:true,f:'amc',msg:'Average monthly consumption is blank'});
-  if(q!==null&&soh!==null&&q>soh) out.push({f:'qexp',msg:'Quantity of earliest expiry ('+q+') is more than stock on hand ('+soh+')'});
-  if(soh>0&&!v.exp) out.push({f:'exp',msg:'There is stock but no earliest expiry date'});
-  if(soh>0&&q===null) out.push({f:'qexp',msg:'There is stock but no quantity of earliest expiry'});
+  /* required when there is stock (v1.14): quantity of earliest expiry 1 to stock on hand, and the expiry date */
+  if(q!==null&&soh!==null&&q>soh) out.push({hard:true,f:'qexp',msg:'Quantity of earliest expiry ('+q+') is more than stock on hand ('+soh+')'});
+  if(soh>0&&(q===null||q<1)) out.push({hard:true,f:'qexp',msg:'There is stock, so enter the quantity of earliest expiry (at least 1)'});
+  if(soh>0&&!v.exp) out.push({hard:true,f:'exp',msg:'There is stock, so enter the earliest expiry date'});
   if(v.exp){
     var d=new Date(v.exp+'T00:00:00');
     if(isNaN(d.getTime())) out.push({hard:true,f:'exp',msg:'Earliest expiry date is not a valid date'});
@@ -877,7 +878,7 @@ function refreshLine(p){
     } else w.textContent='';
   }
 }
-function lineDone(p){var v=S.values[p.id]; if(!v.m) return true; return num(v.soh)!==null&&num(v.amc)!==null&&(num(v.soh)===0||!!v.exp);}
+function lineDone(p){var v=S.values[p.id]; if(!v.m) return true; return num(v.soh)!==null&&num(v.amc)!==null&&(num(v.soh)===0||(!!v.exp&&num(v.qexp)>=1&&num(v.qexp)<=num(v.soh)));}
 function updateCounts(){
   S.cats.forEach(function(c,i){
     var fs=catProducts(i), done=fs.filter(lineDone).length;
@@ -980,6 +981,6 @@ function doSave(){
 window.addEventListener('beforeunload',function(e){ saveDraft(); if(S.dirty&&!draftable()){e.preventDefault();e.returnValue='';}});
 renderOut(); updateNet();
 </script>
-<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.13 (6 Dec 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
+<footer class="nwfoot"><b>NWPHO</b><span id="ver" title="Version 1.14 (6 Dec 2026)">© 2026 NWPHO. All rights reserved.</span></footer>
 </body>
 </html>
