@@ -8,6 +8,16 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>NWPHO LAB Commodity Entry</title>
+<script>
+/* The lab app now lives at /nwpho-lab-entry/, because phones that have the pharmacy app cannot install an app inside the
+   pharmacy app's address. Send browsers there once that address is online, and anyone following an install link, which can open in the pharmacy
+   app's window. A copy of this app already installed from here keeps working. */
+(function(){
+  var app=(window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone===true;
+  if(!window.fetch||(app&&!/[?&]install=1/.test(location.search))) return;
+  fetch('/nwpho-lab-entry/manifest.json',{cache:'no-store'}).then(function(r){ if(r.ok) location.replace('/nwpho-lab-entry/?install=1'); }).catch(function(){});
+})();
+</script>
 <script src="config.js"></script>
 <script>
 /* Offline app version of the entry page. It is the same page as Entry.html in Apps Script, with this
