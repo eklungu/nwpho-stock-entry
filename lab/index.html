@@ -36,16 +36,24 @@ window.OFFLINE_APP=true;
   }}); }
   window.google={script:{run:mk(null,null)}};
   if('serviceWorker' in navigator) window.addEventListener('load',function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
-  /* "Install app" button when the browser offers it (Chrome on Android, Edge, Chrome on computers) */
+  /* installing: a button when the browser offers it (Chrome, Edge, Android), otherwise the steps for this device */
   var prompt=null;
-  window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); prompt=e; var b=document.getElementById('btnInstall'); if(b) b.classList.remove('hidden'); });
-  window.addEventListener('DOMContentLoaded',function(){
-    var r=document.querySelector('header .right'); if(!r) return;
-    var b=document.createElement('button'); b.id='btnInstall'; b.className='hidden'; b.textContent='Install app';
-    b.style.cssText='padding:5px 11px;font-size:12.5px;background:#fff;color:#1d3f72';
-    b.onclick=function(){ if(!prompt) return; prompt.prompt(); prompt.userChoice.then(function(){ prompt=null; b.classList.add('hidden'); }); };
-    r.insertBefore(b,r.firstChild); if(prompt) b.classList.remove('hidden');
-  });
+  function el(id){ return document.getElementById(id); }
+  function installed(){ return (window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone===true; }
+  function draw(done){
+    if(!el('instBox')) return;
+    if(installed()){ el('instBox').style.display='none'; el('instTop').style.display='none'; return; }
+    el('instBtn').style.display=el('instTop').style.display=prompt&&!done?'':'none';
+    var ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+    el('instText').innerHTML=done?'Installed. Close this page and open <b style="display:inline;font-size:inherit">LAB Entry</b> from your home screen or apps list.'
+      :prompt?'It opens and takes reports with no network.'
+      :ios?'In Safari, tap the Share button, then choose Add to Home Screen.'
+      :'Open the browser menu (three dots) and choose Install app or Add to Home screen. Already installed? Open it from your home screen.';
+  }
+  function install(e){ if(e) e.preventDefault(); if(!prompt) return; var p=prompt; prompt=null; p.prompt(); p.userChoice.then(function(c){ draw(c&&c.outcome==='accepted'); }); }
+  window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); prompt=e; draw(); });
+  window.addEventListener('appinstalled',function(){ prompt=null; draw(true); });
+  window.addEventListener('DOMContentLoaded',function(){ el('instBtn').onclick=install; el('instTop').onclick=install; draw(); });
 })();
 </script>
 <meta charset="utf-8">
@@ -169,6 +177,14 @@ window.OFFLINE_APP=true;
   .pill.Q{background:#e4ecf7;color:#1d3f72} .pill.F{background:#f6dcdc;color:#8a1c16} .pill.D{background:#eee;color:#4a4a4a}
   .qbox{border:1px solid #a9c4e6;background:#eff4fb;border-radius:9px;padding:12px;margin-bottom:14px}
   #recStatus a{color:var(--brand)}
+  /* install the offline app */
+  .instlink{display:inline-flex;align-items:center;gap:6px;background:#fff;color:var(--brand)!important;border-radius:7px;padding:7px 11px;font-weight:600;text-decoration:none;white-space:nowrap}
+  .instlink svg,.instbox svg{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .instbox{display:flex;gap:12px;align-items:center;border:1px solid #a9c4e6;background:#eff4fb;border-radius:9px;padding:12px;font-size:13.5px;line-height:1.4;color:var(--ink);text-decoration:none}
+  .instbox svg{width:32px;height:32px;color:var(--brand)}
+  .instbox b{display:block;font-size:14.5px;color:var(--brand)}
+  #login a.instbox{margin-top:16px} #login div.instbox{margin-bottom:18px}
+  .instbox button{margin-top:8px}
   .tools button{padding:6px 11px;font-size:13px}
   @media (max-width:720px){
     .pg{grid-template-columns:1fr 1fr}
@@ -193,12 +209,14 @@ window.OFFLINE_APP=true;
   <div class="right">
     <span id="net" class="netpill" role="status"></span>
     <span id="who"></span>
+    <a class="instlink" id="instTop" href="#" style="display:none" title="Install the app on this device"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 6v8M8.8 11l3.2 3.2 3.2-3.2M10.5 18.5h3"/></svg>Install app</a>
     <a href="#" id="logout" class="hidden">Log out</a>
   </div>
 </header>
 
 <!-- LOGIN -->
 <div id="login" class="card">
+  <div class="instbox" id="instBox"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 6v8M8.8 11l3.2 3.2 3.2-3.2M10.5 18.5h3"/></svg><div><b>Install the app on this device</b><span id="instText" role="status"></span><br><button type="button" id="instBtn" style="display:none">Install app</button></div></div>
   <h2>Enter passcode</h2>
   <p>Use the passcode given to your district by the Provincial Health Office.</p>
   <div class="pwrap">
